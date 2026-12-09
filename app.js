@@ -93,7 +93,7 @@ function eventItem(e) {
     ${isDl ? `<button class="check ${e.done ? 'on' : ''}" data-toggle="${e.id}" aria-label="Segna come fatto">${e.done ? '✓' : ''}</button>` : ''}
     <div class="main">
       <div class="title">${cat.icon} ${esc(e.title)}</div>
-      <div class="sub">${isDl ? `<span class="pill ${late ? 'red' : ''}">Scadenza</span>` : ''}${esc(sub)}${e.remind >= 0 ? ' · 🔔' : ''}</div>
+      <div class="sub">${isDl ? `<span class="pill ${late ? 'red' : ''}">Scadenza</span>` : ''}${esc(sub)}${e.remind >= 0 ? ' · 🔔' : ''}${e.files?.length ? ' · 📎 ' + e.files.length : ''}</div>
     </div>
   </div>`;
 }
@@ -211,7 +211,7 @@ function editEvent(e) {
   const isNew = !e.id;
   e = { id: uid(), title: '', type: 'evento', date: view === 'calendario' ? selDay : todayStr(), time: '', cat: 'personale', notes: '', remind: 30, done: false, ...e };
   if (isNew && e.type === 'scadenza') e.remind = 1440;
-  openSheet(`<h3>${isNew ? 'Nuova' : 'Modifica'} ${e.type === 'scadenza' ? 'scadenza' : 'evento'}</h3>
+  openSheet(`<h3>${isNew ? (e.type === 'scadenza' ? 'Nuova scadenza' : 'Nuovo evento') : (e.type === 'scadenza' ? 'Modifica scadenza' : 'Modifica evento')}</h3>
     <div class="field"><label>Titolo</label><input id="f-title" value="${esc(e.title)}" placeholder="${e.type === 'scadenza' ? 'Es. Pagare F24, Rinnovo assicurazione' : 'Es. Visita dal dottore'}"></div>
     <div class="field"><label>Tipo</label>${segHtml('type', [['evento', '📅 Evento'], ['scadenza', '⏰ Scadenza']], e.type)}</div>
     <div class="field"><label>Categoria</label>${segHtml('cat', Object.entries(CATS).map(([k, c]) => [k, c.icon + ' ' + c.label]), e.cat)}</div>
@@ -222,16 +222,37 @@ function editEvent(e) {
     <div class="field"><label>Avviso con suoneria</label><select id="f-remind">${REMINDERS.map(([v, l]) => `<option value="${v}" ${v === e.remind ? 'selected' : ''}>${l}</option>`).join('')}</select>
       <div class="hint">Senza ora, l'avviso arriva alle 9:00.</div></div>
     <div class="field"><label>Note</label><textarea id="f-notes" placeholder="Indirizzo, cosa portare, numeri utili…">${esc(e.notes)}</textarea></div>
+    <div class="field"><label>Foto e documenti (biglietti, prenotazioni, screenshot…)</label>
+      <div class="files" id="f-files"></div>
+      <div class="row-btns" style="margin:8px 0 0">
+        <label class="btn small">📷 Foto<input type="file" accept="image/*" capture="environment" id="f-fcam" class="hidden"></label>
+        <label class="btn small ghost">📎 Aggiungi file<input type="file" accept="image/*,application/pdf" multiple id="f-fadd" class="hidden"></label>
+      </div></div>
     <div class="actions">
       <button class="btn" id="f-save">Salva</button>
       ${!isNew ? `<button class="btn ghost" id="f-ics">📲 Metti nel calendario del telefono</button><button class="btn danger" id="f-del">Elimina</button>` : ''}
       <button class="btn ghost" data-close>Annulla</button>
     </div>`);
-  $('f-title').focus();
+  if (isNew) $('f-title').focus();
+  let files = [...(e.files || [])];
+  const drawFiles = () => {
+    $('f-files').innerHTML = files.map((f, i) => `<div class="file">
+      ${f.mime?.startsWith('image/') ? `<img data-fview="${i}" alt="">` : `<button type="button" class="doc" data-fview="${i}">📄<small>${esc(f.name || 'file')}</small></button>`}
+      <button type="button" class="x" data-frm="${i}" aria-label="Rimuovi">×</button></div>`).join('');
+    $('f-files').querySelectorAll('img[data-fview]').forEach(img => { const u = URL.createObjectURL(files[img.dataset.fview].blob); img.src = u; });
+    $('f-files').querySelectorAll('[data-fview]').forEach(el => el.onclick = () => viewFile(files[el.dataset.fview]));
+    $('f-files').querySelectorAll('[data-frm]').forEach(el => el.onclick = () => { if (confirm('Togliere questo allegato?')) { files.splice(Number(el.dataset.frm), 1); drawFiles(); } });
+  };
+  drawFiles();
+  const addFiles = async ev => {
+    for (const f of ev.target.files) { const blob = await compressImage(f); files.push({ id: uid(), name: f.name, mime: blob.type || f.type, blob }); }
+    ev.target.value = ''; drawFiles();
+  };
+  $('f-fcam').onchange = addFiles; $('f-fadd').onchange = addFiles;
   $('f-save').onclick = async () => {
     const title = $('f-title').value.trim();
     if (!title) { toast('Scrivi un titolo'); return; }
-    const n = { ...e, title, type: segVal('type'), cat: segVal('cat'), date: $('f-date').value || todayStr(), time: $('f-time').value, remind: Number($('f-remind').value), notes: $('f-notes').value };
+    const n = { ...e, title, type: segVal('type'), cat: segVal('cat'), date: $('f-date').value || todayStr(), time: $('f-time').value, remind: Number($('f-remind').value), notes: $('f-notes').value, files };
     if (n.date !== e.date || n.time !== e.time || n.remind !== e.remind) n.notified = false;
     await put('events', n); await load(); closeSheet(); render(); toast('Salvato ✓');
     askNotifOnce();
@@ -312,6 +333,19 @@ function editReceipt(r) {
     $('f-del').onclick = async () => { if (confirm('Eliminare lo scontrino?')) { await del('receipts', r.id); await load(); closeSheet(); render(); } };
     if ($('f-dl')) $('f-dl').onclick = () => download(blob, receiptName(r));
   }
+}
+
+function viewFile(f) {
+  if (!f?.blob) return;
+  if (!f.mime?.startsWith('image/')) return download(f.blob, f.name || 'documento.pdf');
+  const v = document.createElement('div'); v.className = 'viewer';
+  const u = URL.createObjectURL(f.blob);
+  v.innerHTML = `<img src="${u}" alt=""><div class="vbar"><button class="btn" data-vdl>⬇️ Scarica</button><button class="btn ghost" data-vx>Chiudi</button></div>`;
+  const close = () => { URL.revokeObjectURL(u); v.remove(); };
+  v.querySelector('[data-vx]').onclick = close;
+  v.querySelector('[data-vdl]').onclick = () => download(f.blob, f.name || 'foto.jpg');
+  v.onclick = ev => { if (ev.target === v) close(); };
+  document.body.appendChild(v);
 }
 
 // ---------- File: download, ICS, ZIP, backup ----------
@@ -420,21 +454,37 @@ const b64 = blob => new Promise(r => { const fr = new FileReader(); fr.onload = 
 async function exportBackup() {
   toast('Preparo il backup…');
   const receipts = await Promise.all(S.receipts.map(async r => ({ ...r, blob: r.blob ? await b64(r.blob) : null })));
-  const data = { app: 'il-mio-calendario', version: 1, created: new Date().toISOString(), events: S.events, notes: S.notes, receipts };
+  const events = await Promise.all(S.events.map(async e => ({ ...e, files: await Promise.all((e.files || []).map(async f => ({ ...f, blob: await b64(f.blob) }))) })));
+  const data = { app: 'il-mio-calendario', version: 1, created: new Date().toISOString(), events, notes: S.notes, receipts };
   download(new Blob([JSON.stringify(data)], { type: 'application/json' }), `backup_calendario_${todayStr()}.json`);
   await put('settings', { id: 'lastBackup', value: Date.now() });
+}
+function normEvent(r) {
+  if (!r || !r.title || !/^\d{4}-\d{2}-\d{2}$/.test(r.date || '')) return null;
+  const type = r.type === 'scadenza' ? 'scadenza' : 'evento';
+  return { id: r.id || uid(), title: String(r.title), type, date: r.date, time: /^\d{2}:\d{2}$/.test(r.time || '') ? r.time : '',
+    cat: CATS[r.cat] ? r.cat : 'altro', notes: r.notes || '', remind: Number.isFinite(r.remind) ? r.remind : (type === 'scadenza' ? 1440 : 30),
+    done: !!r.done, notified: !!r.notified, files: Array.isArray(r.files) ? r.files : [] };
 }
 async function importBackup(file) {
   try {
     const data = JSON.parse(await file.text());
     if (!Array.isArray(data.events)) throw new Error('file non valido');
-    for (const e of data.events) await put('events', e);
+    let added = 0, skipped = 0;
+    for (const raw of data.events) {
+      const e = normEvent(raw);
+      if (!e) { skipped++; continue; }
+      if (!raw.id && S.events.some(x => x.title === e.title && x.date === e.date)) { skipped++; continue; } // già presente
+      e.files = await Promise.all((e.files || []).map(async f => ({ ...f, blob: typeof f.blob === 'string' ? await (await fetch(f.blob)).blob() : f.blob })));
+      await put('events', e); added++;
+    }
     for (const n of data.notes || []) await put('notes', n);
     for (const r of data.receipts || []) {
       if (r.blob) r.blob = await (await fetch(r.blob)).blob();
       await put('receipts', r);
     }
-    await load(); render(); closeSheet(); toast('Dati importati ✓');
+    await load(); render(); closeSheet();
+    toast(added ? `Importati ${added} ${added === 1 ? 'elemento' : 'elementi'} ✓${skipped ? ` (${skipped} già presenti)` : ''}` : 'Era già tutto nel calendario ✓');
   } catch (err) { toast('Impossibile leggere il file: ' + err.message); }
 }
 
@@ -443,7 +493,7 @@ function openSettings() {
     <p class="hint" style="font-size:14px">I tuoi dati restano solo su questo dispositivo, senza internet e senza abbonamenti. Fai un backup ogni tanto e conservalo (per esempio su una chiavetta o nel PC).</p>
     <div class="actions" style="flex-direction:column">
       <button class="btn full" id="s-backup">💾 Salva backup completo</button>
-      <button class="btn ghost full" id="s-import">📥 Carica un backup</button>
+      <button class="btn ghost full" id="s-import">📥 Importa eventi o un backup</button>
       <button class="btn ghost full" id="s-ics">📲 Esporta tutti gli eventi nel calendario del telefono</button>
       <button class="btn ghost full" id="s-notif">🔔 Prova avviso con suoneria</button>
       <button class="btn ghost full" data-close>Chiudi</button>
